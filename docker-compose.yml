@@ -1,0 +1,57 @@
+name: daymark-local
+
+services:
+  web-ui:
+    build:
+      context: ./src/Web.App
+      dockerfile: Dockerfile
+    image: daymark-ui:local
+    restart: unless-stopped
+    environment:
+      API_UPSTREAM: http://web-api:8080
+    ports:
+      - "4173:80"
+    depends_on:
+      web-api:
+        condition: service_healthy
+
+  web-api:
+    build:
+      context: .
+      dockerfile: src/Web.Api/Dockerfile
+    image: daymark-api:local
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: 8080
+      ConnectionStrings__Database: Host=postgres;Port=5432;Database=daymark;Username=postgres;Password=localdevpassword
+    ports:
+      - "5000:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: daymark
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: localdevpassword
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d daymark"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  postgres-data:

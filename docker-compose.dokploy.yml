@@ -1,0 +1,62 @@
+name: daymark-prod
+
+services:
+  web-ui:
+    build:
+      context: ./src/Web.App
+      dockerfile: Dockerfile
+    image: daymark-ui:prod
+    restart: unless-stopped
+    environment:
+      API_UPSTREAM: http://web-api:8080
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.daymark-ui.rule=Host(`${APP_DOMAIN}`)"
+      - "traefik.http.routers.daymark-ui.entrypoints=websecure"
+      - "traefik.http.routers.daymark-ui.tls.certresolver=letsencrypt"
+    depends_on:
+      web-api:
+        condition: service_healthy
+
+  web-api:
+    build:
+      context: .
+      dockerfile: src/Web.Api/Dockerfile
+    image: daymark-api:prod
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_HTTP_PORTS: 8080
+      ConnectionStrings__Database: Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      Jwt__Secret: ${JWT_SECRET}
+      Jwt__Issuer: ${JWT_ISSUER}
+      Jwt__Audience: ${JWT_AUDIENCE}
+      Jwt__ExpirationInMinutes: ${JWT_EXPIRATION_MINUTES}
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  postgres-data:
