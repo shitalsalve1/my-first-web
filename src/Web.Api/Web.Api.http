@@ -10,10 +10,10 @@ POST {{hostname}}/api/auth/register
 Content-Type: application/json
 
 {
-  "email": "milan@daymark.test",
+  "email": "chamindasamarapla@gmail.com",
   "password": "StrongPassword123!",
-  "fullName": "Milan Jovanovic",
-  "workspaceName": "Milan's Workspace"
+  "fullName": "Chaminda Samarapla",
+  "workspaceName": "Chaminda's Workspace"
 }
 
 ### 3. Login with that User
@@ -21,6 +21,6 @@ POST {{hostname}}/api/auth/login
 Content-Type: application/json
 
 {
-  "email": "milan@daymark.test",
+  "email": "chamindasamarapla@gmail.com",
   "password": "StrongPassword123!"
 }
