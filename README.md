@@ -31,3 +31,14 @@ git commit -m "chore: initial monorepo setup with docker and gitignore"
 
 # 4. Rename the default branch to 'main' (if it defaulted to 'master')
 git branch -M main
+
+dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL
+dotnet add package Microsoft.EntityFrameworkCore.Design
+dotnet add package Microsoft.EntityFrameworkCore.Tools
+
+
+dotnet add package Swashbuckle.AspNetCore
+dotnet add package Microsoft.AspNetCore.OpenApi
+
+
+Start your application. Then open your browser and navigate to http://localhost:5000/swagger. You will see a beautiful dashboard listing your /register, /login, and /dashboard endpoints where you can type in values and execute them directly from the browser.
