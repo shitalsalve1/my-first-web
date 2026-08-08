@@ -2,4 +2,5 @@
   <Folder Name="/src/">
     <Project Path="src/Web.Api/Web.Api.csproj" />
   </Folder>
+  <Folder Name="/tests/" />
 </Solution>
