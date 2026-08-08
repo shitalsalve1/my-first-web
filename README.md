@@ -31,3 +31,35 @@ git commit -m "chore: initial monorepo setup with docker and gitignore"
 
 # 4. Rename the default branch to 'main' (if it defaulted to 'master')
 git branch -M main
+
+dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL
+dotnet add package Microsoft.EntityFrameworkCore.Design
+dotnet add package Microsoft.EntityFrameworkCore.Tools
+
+
+dotnet add package Swashbuckle.AspNetCore
+dotnet add package Microsoft.AspNetCore.OpenApi
+
+
+Start your application. Then open your browser and navigate to http://localhost:5000/swagger. You will see a beautiful dashboard listing your /register, /login, and /dashboard endpoints where you can type in values and execute them directly from the browser.
+
+
+# 1. Create the xUnit project in the 'tests' folder
+dotnet new xunit -n Web.Api.IntegrationTests -o tests/Web.Api.IntegrationTests
+
+# 2. Add the test project to your .NET Solution
+dotnet sln add tests/Web.Api.IntegrationTests/Web.Api.IntegrationTests.csproj
+
+# 3. Reference your Web.Api project from the Test project
+dotnet add tests/Web.Api.IntegrationTests/Web.Api.IntegrationTests.csproj reference src/Web.Api/Web.Api.csproj
+
+cd tests/Web.Api.IntegrationTests
+
+# The factory to run your API in-memory
+dotnet add package Microsoft.AspNetCore.Mvc.Testing
+
+# Spins up real PostgreSQL via Docker for your tests
+dotnet add package Testcontainers.PostgreSql
+
+# Makes writing assertions (like 'result.Should().Be(...)') much easier to read
+dotnet add package FluentAssertions

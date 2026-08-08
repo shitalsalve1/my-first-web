@@ -1,6 +1,26 @@
-@Web.Api_HostAddress = http://localhost:5004
+@hostname = http://localhost:5000
+# If running via 'dotnet run' without docker, check launchSettings.json for the port (usually 5xxx or 7xxx)
 
-GET {{Web.Api_HostAddress}}/weatherforecast/
+### 1. Check Health
+GET {{hostname}}/health
 Accept: application/json
 
-###
+### 2. Register a New User
+POST {{hostname}}/api/auth/register
+Content-Type: application/json
+
+{
+  "email": "chamindasamarapla@gmail.com",
+  "password": "StrongPassword123!",
+  "fullName": "Chaminda Samarapla",
+  "workspaceName": "Chaminda's Workspace"
+}
+
+### 3. Login with that User
+POST {{hostname}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "chamindasamarapla@gmail.com",
+  "password": "StrongPassword123!"
+}
