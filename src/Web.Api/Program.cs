@@ -58,3 +58,6 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.Run();
+
+// Add this so the Integration Test project can access the WebApplication
+public partial class Program { }
