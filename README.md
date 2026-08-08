@@ -8,7 +8,114 @@ A minimal full-stack sample monorepo with a .NET 10 backend API, a React + Vite 
 - `src/Web.App/` - React + TypeScript frontend built with Vite and served with Nginx in Docker.
 - `tests/Web.Api.IntegrationTests/` - xUnit integration tests for the API using `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`, and `FluentAssertions`.
 - `docker-compose.yml` - Local development compose file for `web-ui`, `web-api`, and `postgres`.
+- `docker-compose.dokploy.yml` - Deployment compose file for Dokploy/Hostinger with Traefik, Nginx, .NET API, and PostgreSQL.
 - `VerticalSlice.slnx` - solution file containing the API and integration test projects.
+
+## Deployment architecture
+
+This project includes both a local Docker Compose setup for development and a Dokploy-ready deployment that uses Traefik as the edge router on the VPS.
+
+### Dokploy deployment flow
+
+Traefik runs as the ingress controller on the VPS and routes HTTPS traffic to the dockerized frontend and backend services.
+
+```mermaid
+graph LR
+    User([🌐 User]) -->|HTTPS daymark.yourdomain.cloud| Traefik
+    
+    subgraph VPS["Hostinger VPS (Ubuntu 24.04)"]
+        Traefik["🔄 Traefik<br/>Edge Router"]
+        
+        subgraph Docker["Docker Network: daymark"]
+            Nginx["📦 Nginx<br/>Static Files + Proxy"]
+            React["⚛️ React Build<br/>(.html, .js, .css)"]
+            API["🔧 .NET API<br/>Port 8080"]
+            DB["🐘 PostgreSQL"]
+            
+            Nginx --> React
+            Nginx -->|/api/*| API
+            API --> DB
+        end
+        
+        Traefik -->|Host header| Nginx
+    end
+```
+
+### Traefik request routing diagram
+
+```mermaid
+graph TD
+    %% Define Nodes and Groups
+    subgraph Internet["Internet / Users"]
+        User1["User requesting:<br><b>app1.example.com</b>"]
+        User2["User requesting:<br><b>api.domain.net/v1</b>"]
+    end
+
+    subgraph VPS_Server["<b>Virtual Private Server (VPS)</b><br>Public IP: 1.2.3.4"]
+        
+        subgraph Ports_Entry["Public Entry Points"]
+            Port80["Port 80 (HTTP)"]
+            Port443["Port 443 (HTTPS)"]
+        end
+
+        subgraph Traefik_Container["<b>Traefik (Container)</b><br>Cloud-Native Edge Router"]
+            EntryPoints[EntryPoints]
+            AutoTLS["Automatic Let's Encrypt<br>SSL/TLS Management"]
+            Routers["<b>Routers</b><br>Determines rules:<br>Host, Path, etc."]
+            Middlewares["<b>Middlewares</b><br>Optional: Auth, Rate Limit,<br>Redirect, etc."]
+            Services["<b>Services</b><br>Load Balances to<br>Backend Containers"]
+        end
+
+        subgraph Docker_Network["<b>Docker Internal Bridge Network</b><br>(Private Network)"]
+            
+            subgraph App1_Service["<b>App 1 Stack</b><br>(labels: Host=`app1...`)"]
+                App1_Cont1[Container 1]
+                App1_Cont2[Container 2]
+            end
+
+            subgraph App2_Service["<b>App 2 Stack</b><br>(labels: PathPrefix=`/api/v1`)"]
+                App2_Cont1[API Container]
+            end
+        end
+        
+        Docker_Socket["/var/run/docker.sock"]:::socket
+    end
+
+    %% Define Connections and Flow
+    User1 ==>|Requests app1...| Port443
+    User2 ==>|Requests api.../v1| Port443
+    Port80 -.->|Redirect to 443| Port443
+    
+    Port443 ==> EntryPoints
+    EntryPoints --> Routers
+    
+    Docker_Socket -.->|Traefik listens for<br>Container Events & Labels| Routers
+    
+    Routers -->|<b>Matched Rule 1:</b><br>Host app1.example.com| Middlewares
+    Routers -->|<b>Matched Rule 2:</b><br>Path /api/v1| Services
+
+    Middlewares -->|Processes| Services
+    
+    Services ==>|Forward to<br>App 1| App1_Cont1
+    Services -.->|Load Balance| App1_Cont2
+    Services ==>|Forward to<br>App 2| App2_Cont1
+
+    %% Styling
+    classDef socket fill:#f96,stroke:#333,stroke-width:2px,stroke-dasharray:5 5;
+    classDef default fill:#f9f9f9,stroke:#333,stroke-width:1px;
+    classDef subgraphStyle fill:#e6f3ff,stroke:#0066cc,stroke-width:2px;
+    
+    class Docker_Socket socket;
+    class Internet,VPS_Server,Ports_Entry,Traefik_Container,Docker_Network,App1_Service,App2_Service subgraphStyle;
+```
+
+In this deployment:
+
+- Traefik accepts HTTPS requests and manages SSL/TLS using automatic certificates.
+- Traefik listens for Docker container labels and routes requests by host and path rules.
+- Requests for the frontend are routed to the Nginx container, which serves static React files.
+- API requests matching `/api/*` are proxied to the .NET API container.
+- The .NET API container connects to PostgreSQL for data persistence.
 
 ## Requirements
 
