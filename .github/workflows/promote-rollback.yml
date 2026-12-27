@@ -1,0 +1,58 @@
+# =============================================================================
+# Promote / Roll back (manual)
+# Deploys an EXISTING release to one environment. Nothing is rebuilt.
+#   - Promote: continue a release whose approval expired or was rejected.
+#   - Roll back: deploy an older release that was previously promoted.
+# The same guard, approval gate, verification and automatic rollback as the
+# release pipeline apply (see _deploy.yml).
+# =============================================================================
+name: Promote or roll back
+
+run-name: "${{ inputs.version }} -> ${{ inputs.environment }}: ${{ inputs.reason }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options: [dev, qa, uat, demo, prod]
+      version:
+        description: Release tag to deploy, e.g. v1.0.42
+        required: true
+        type: string
+      reason:
+        description: Reason (recorded in the run name for audit)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate inputs
+        env:
+          REF: ${{ github.ref }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$REF" == refs/heads/main ]] || { echo "::error::Run this workflow from main (got $REF)"; exit 1; }
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid version '$VERSION'"; exit 1; }
+
+  deploy:
+    name: Deploy
+    needs: check
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: ${{ inputs.environment }}
+      version: ${{ inputs.version }}
+    secrets: inherit
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+      packages: read

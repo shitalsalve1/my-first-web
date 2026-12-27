@@ -1,0 +1,308 @@
+# =============================================================================
+# Release
+# Builds the images ONCE for a commit on main, scans and signs them, publishes
+# a GitHub Release whose manifest pins every image by digest, then promotes
+# that same release through dev -> qa -> uat -> demo -> prod.
+#
+# - dev deploys automatically; qa, uat, demo and prod wait for manual approval
+#   (GitHub Environment required reviewers, enforced by _deploy.yml's guard).
+# - prod is never deployed automatically.
+# - Re-deploys, late promotions and rollbacks: promote-rollback.yml.
+# =============================================================================
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Every job declares the permissions it needs; nothing is granted by default.
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/_ci.yml
+    permissions:
+      contents: read
+
+  # ---------------------------------------------------------------------------
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Version = <MAJOR.MINOR from VERSION file>.<workflow run number>, e.g. v1.0.42
+      - name: Compute version
+        id: version
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          prefix="$(tr -d '[:space:]' < VERSION)"
+          [[ "$prefix" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION must contain MAJOR.MINOR, found '$prefix'"; exit 1; }
+          version="v${prefix}.${RUN_NUMBER}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${version}" >/dev/null; then
+            echo "::error::Tag ${version} already exists"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${version} (${COMMIT})"
+
+  # ---------------------------------------------------------------------------
+  # Build each image once, push to GHCR, scan, then sign build provenance.
+  # An image that fails the scan is never attested, and _deploy.yml refuses
+  # images without a valid attestation from this workflow.
+  # ---------------------------------------------------------------------------
+  build:
+    name: Build ${{ matrix.image }}
+    needs: [ci, version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write      # push to GHCR
+      id-token: write      # sign provenance (Sigstore OIDC)
+      attestations: write  # store provenance attestation
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - image: api
+            context: .
+            file: src/Web.Api/Dockerfile
+            target: final
+          - image: migrator
+            context: .
+            file: src/Web.Api/Dockerfile
+            target: migrator
+          - image: ui
+            context: src/Web.App
+            file: src/Web.App/Dockerfile
+            target: runtime
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Image name
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ matrix.image }}
+        run: echo "name=ghcr.io/${OWNER,,}/daymark-${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ env.VERSION }}
+            ${{ steps.image.outputs.name }}:sha-${{ env.COMMIT }}
+          build-args: |
+            APP_VERSION=${{ env.VERSION }}
+            GIT_COMMIT=${{ env.COMMIT }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      # Pinned to the immutable v0.36.0 release (published after the March 2026
+      # trivy-action tag-hijacking incident, GHSA-69fq-xp46-6x23).
+      - name: Scan for critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Record digest
+        env:
+          IMAGE: ${{ matrix.image }}
+          REF: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p digests
+          echo "$REF" > "digests/${IMAGE}"
+          echo "${IMAGE}: ${REF}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.image }}
+          path: digests/${{ matrix.image }}
+          retention-days: 7
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Publish the GitHub Release. Its assets are the deployable unit:
+  #   release-manifest.json  (image digests)  +  docker-compose.yml
+  # ---------------------------------------------------------------------------
+  publish:
+    name: Publish release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write  # create the tag and GitHub Release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+
+      - name: Create release manifest
+        run: |
+          mkdir -p release
+          jq -n \
+            --arg version "$VERSION" \
+            --arg commit "$COMMIT" \
+            --arg createdAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg api "$(cat digests/api)" \
+            --arg migrator "$(cat digests/migrator)" \
+            --arg ui "$(cat digests/ui)" \
+            '{version: $version, commit: $commit, createdAt: $createdAt,
+              images: {api: $api, migrator: $migrator, ui: $ui}}' \
+            > release/release-manifest.json
+          cp docker-compose.dokploy.yml release/docker-compose.yml
+          cat release/release-manifest.json
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release create "$VERSION" \
+            --repo "$REPO" \
+            --target "$COMMIT" \
+            --title "$VERSION" \
+            --generate-notes \
+            release/release-manifest.json \
+            release/docker-compose.yml
+
+  # ---------------------------------------------------------------------------
+  # Promotion chain. Each step deploys the SAME release (same digests).
+  # qa/uat/demo/prod pause for approval in the GitHub UI.
+  # ---------------------------------------------------------------------------
+  deploy-dev:
+    name: DEV
+    needs: [version, publish]
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: dev
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+    permissions:
+      contents: write      # record promotion on the release (record job only)
+      actions: read        # read environment protection rules (guard job)
+      attestations: read   # verify image provenance (guard job)
+      packages: read       # read image manifests from GHCR (guard job)
+
+  deploy-qa:
+    name: QA
+    needs: [version, deploy-dev]
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: qa
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+    permissions:
+      contents: write      # record promotion on the release (record job only)
+      actions: read        # read environment protection rules (guard job)
+      attestations: read   # verify image provenance (guard job)
+      packages: read       # read image manifests from GHCR (guard job)
+
+  deploy-uat:
+    name: UAT
+    needs: [version, deploy-qa]
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: uat
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+    permissions:
+      contents: write      # record promotion on the release (record job only)
+      actions: read        # read environment protection rules (guard job)
+      attestations: read   # verify image provenance (guard job)
+      packages: read       # read image manifests from GHCR (guard job)
+
+  deploy-demo:
+    name: DEMO
+    needs: [version, deploy-uat]
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: demo
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+    permissions:
+      contents: write      # record promotion on the release (record job only)
+      actions: read        # read environment protection rules (guard job)
+      attestations: read   # verify image provenance (guard job)
+      packages: read       # read image manifests from GHCR (guard job)
+
+  deploy-prod:
+    name: PROD
+    needs: [version, deploy-demo]
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: prod
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+    permissions:
+      contents: write      # record promotion on the release (record job only)
+      actions: read        # read environment protection rules (guard job)
+      attestations: read   # verify image provenance (guard job)
+      packages: read       # read image manifests from GHCR (guard job)
