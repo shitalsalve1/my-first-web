@@ -6,7 +6,8 @@
 # (sourced from GitHub Environment secrets/variables). `${VAR:?}` makes the
 # deployment fail immediately if a required value is missing.
 #
-# Start order: postgres (healthy) -> migrator (exits 0) -> web-api (healthy) -> web-ui
+# Start order: postgres (healthy) -> db-backup (exits 0) -> migrator (exits 0)
+#              -> web-api (healthy) -> web-ui
 name: daymark-${DEPLOY_ENV:?DEPLOY_ENV is required}
 
 x-db-connection: &db-connection
@@ -53,6 +54,34 @@ services:
     environment:
       <<: *db-connection
     depends_on:
+      db-backup:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
+  # Takes a pg_dump before migrations run, on every deployment. Migrations do
+  # not run unless the backup succeeds. Keeps the newest BACKUP_KEEP dumps.
+  db-backup:
+    image: postgres:17-alpine
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:?}
+      PGUSER: ${POSTGRES_USER:?}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      RELEASE_VERSION: ${RELEASE_VERSION:?RELEASE_VERSION is required}
+      BACKUP_KEEP: ${BACKUP_KEEP:-10}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        file="/backups/$${PGDATABASE}-$$(date -u +%Y%m%dT%H%M%SZ)-before-$${RELEASE_VERSION}.dump"
+        pg_dump --format=custom --file="$$file.partial"
+        mv "$$file.partial" "$$file"
+        ls -1t /backups/*.dump | tail -n +"$$((BACKUP_KEEP + 1))" | xargs -r rm -f
+        echo "Backup written: $$file ($$(du -h "$$file" | cut -f1))"
+    volumes:
+      - postgres-backups:/backups
+    depends_on:
       postgres:
         condition: service_healthy
 
@@ -74,3 +103,4 @@ services:
 
 volumes:
   postgres-data:
+  postgres-backups:

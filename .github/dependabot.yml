@@ -1,0 +1,20 @@
+# Keeps SHA-pinned GitHub Actions and Docker base images up to date.
+# Update PRs target develop and go through PR validation like any change.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories:
+      - /src/Web.Api
+      - /src/Web.App
+    target-branch: develop
+    schedule:
+      interval: weekly

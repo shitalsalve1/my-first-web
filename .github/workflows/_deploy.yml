@@ -1,0 +1,230 @@
+# =============================================================================
+# Deploy (reusable) - the only code path that deploys anything.
+#
+#   guard   no secrets: environment protection, promotion order, release
+#           manifest, image provenance; finds the rollback target
+#   deploy  GitHub Environment (approval gate for qa/uat/demo/prod):
+#           push compose + config to Dokploy, deploy, verify via public URL;
+#           on failure, automatically redeploy the last good release
+#   record  marks the release as deployed to this environment
+# =============================================================================
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Target environment (dev, qa, uat, demo, prod)
+        required: true
+        type: string
+      version:
+        description: Release tag, e.g. v1.0.42
+        required: true
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # ---------------------------------------------------------------------------
+  guard:
+    name: Guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      packages: read
+    outputs:
+      commit: ${{ steps.manifest.outputs.commit }}
+      api_image: ${{ steps.manifest.outputs.api_image }}
+      ui_image: ${{ steps.manifest.outputs.ui_image }}
+      migrator_image: ${{ steps.manifest.outputs.migrator_image }}
+      previous_version: ${{ steps.guard.outputs.previous_version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TARGET_ENV: ${{ inputs.environment }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check protection and promotion order
+        id: guard
+        run: .github/scripts/promotion-guard.sh
+
+      - name: Read release manifest
+        id: manifest
+        run: |
+          gh release download "$VERSION" --repo "$REPO" --pattern release-manifest.json --dir release
+          m=release/release-manifest.json
+          digest_re='^ghcr\.io/[a-z0-9._-]+/daymark-(api|ui|migrator)@sha256:[a-f0-9]{64}$'
+          for key in api ui migrator; do
+            ref="$(jq -r ".images.${key}" "$m")"
+            [[ "$ref" =~ $digest_re ]] || { echo "::error::Invalid ${key} image reference in manifest"; exit 1; }
+            echo "${key}_image=${ref}" >> "$GITHUB_OUTPUT"
+            echo "${key}: ${ref}"
+          done
+          commit="$(jq -r .commit "$m")"
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Invalid commit in manifest"; exit 1; }
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Only images built and signed by release.yml in this repository are deployable.
+      - name: Verify image provenance
+        env:
+          IMAGES: >-
+            ${{ steps.manifest.outputs.api_image }}
+            ${{ steps.manifest.outputs.ui_image }}
+            ${{ steps.manifest.outputs.migrator_image }}
+        run: |
+          for image in $IMAGES; do
+            gh attestation verify "oci://${image}" \
+              --repo "$REPO" \
+              --signer-workflow "${REPO}/.github/workflows/release.yml" \
+              > /dev/null
+            echo "OK  provenance verified: ${image}"
+          done
+
+  # ---------------------------------------------------------------------------
+  deploy:
+    name: Deploy ${{ inputs.version }} to ${{ inputs.environment }}
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: ${{ inputs.environment }}
+      url: https://${{ vars.APP_DOMAIN }}
+    # One deployment per environment at a time; never cancel one in progress.
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      # Non-secret configuration: GitHub Environment variables
+      DEPLOY_ENV: ${{ inputs.environment }}
+      APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+      ASPNETCORE_ENVIRONMENT: ${{ vars.ASPNETCORE_ENVIRONMENT }}
+      POSTGRES_DB: ${{ vars.POSTGRES_DB }}
+      POSTGRES_USER: ${{ vars.POSTGRES_USER }}
+      JWT_ISSUER: ${{ vars.JWT_ISSUER }}
+      JWT_AUDIENCE: ${{ vars.JWT_AUDIENCE }}
+      JWT_EXPIRATION_MINUTES: ${{ vars.JWT_EXPIRATION_MINUTES }}
+      BACKUP_KEEP: ${{ vars.BACKUP_KEEP }}
+      DOKPLOY_URL: ${{ vars.DOKPLOY_URL }}
+      DOKPLOY_COMPOSE_ID: ${{ vars.DOKPLOY_COMPOSE_ID }}
+      VERIFY_TIMEOUT_SECONDS: ${{ vars.VERIFY_TIMEOUT_SECONDS || '600' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release compose file
+        env:
+          VERSION: ${{ inputs.version }}
+        run: gh release download "$VERSION" --repo "$REPO" --pattern docker-compose.yml --dir release
+
+      # Secrets are exposed to this step only (GitHub masks them in logs).
+      - name: Deploy
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          API_IMAGE: ${{ needs.guard.outputs.api_image }}
+          UI_IMAGE: ${{ needs.guard.outputs.ui_image }}
+          MIGRATOR_IMAGE: ${{ needs.guard.outputs.migrator_image }}
+          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+        run: .github/scripts/dokploy-deploy.sh release/docker-compose.yml
+
+      - name: Verify deployment
+        env:
+          APP_URL: https://${{ vars.APP_DOMAIN }}
+          EXPECTED_COMMIT: ${{ needs.guard.outputs.commit }}
+        run: .github/scripts/verify-deployment.sh
+
+      # Runs only if a step above failed and a previous good release exists.
+      # The job still fails, so the promotion chain stops here.
+      - name: Roll back to last good release
+        id: rollback
+        if: failure() && needs.guard.outputs.previous_version != ''
+        env:
+          RELEASE_VERSION: ${{ needs.guard.outputs.previous_version }}
+          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          APP_URL: https://${{ vars.APP_DOMAIN }}
+        run: |
+          echo "::warning::Deployment failed. Rolling back ${DEPLOY_ENV} to ${RELEASE_VERSION}."
+          gh release download "$RELEASE_VERSION" --repo "$REPO" \
+            --pattern release-manifest.json --pattern docker-compose.yml --dir rollback
+          m=rollback/release-manifest.json
+          API_IMAGE="$(jq -r .images.api "$m")" \
+          UI_IMAGE="$(jq -r .images.ui "$m")" \
+          MIGRATOR_IMAGE="$(jq -r .images.migrator "$m")" \
+            .github/scripts/dokploy-deploy.sh rollback/docker-compose.yml
+          EXPECTED_COMMIT="$(jq -r .commit "$m")" .github/scripts/verify-deployment.sh
+          echo "::warning::Rolled back ${DEPLOY_ENV} to ${RELEASE_VERSION}."
+
+      - name: Summary
+        if: always()
+        env:
+          VERSION: ${{ inputs.version }}
+          OUTCOME: ${{ job.status }}
+          PREVIOUS: ${{ needs.guard.outputs.previous_version }}
+          ROLLBACK: ${{ steps.rollback.outcome }}
+        run: |
+          {
+            echo "### ${DEPLOY_ENV}: ${VERSION}"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Result | ${OUTCOME} |"
+            echo "| URL | https://${APP_DOMAIN} |"
+            echo "| Previous good release | ${PREVIOUS:-none} |"
+            echo "| Automatic rollback | ${ROLLBACK:-not needed} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # Marks the release as deployed to this environment. The next environment's
+  # guard requires this record; rollback uses the most recent one.
+  # ---------------------------------------------------------------------------
+  record:
+    name: Record promotion
+    needs: [guard, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TARGET_ENV: ${{ inputs.environment }}
+      VERSION: ${{ inputs.version }}
+      COMMIT: ${{ needs.guard.outputs.commit }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Upload promotion record
+        run: |
+          jq -n --arg environment "$TARGET_ENV" --arg version "$VERSION" --arg commit "$COMMIT" \
+                --arg deployedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg run "$RUN_URL" \
+                '{environment: $environment, version: $version, commit: $commit, deployedAt: $deployedAt, run: $run}' \
+                > "promotion-${TARGET_ENV}.json"
+          gh release upload "$VERSION" "promotion-${TARGET_ENV}.json" --repo "$REPO" --clobber
+          echo "Recorded ${VERSION} as deployed to ${TARGET_ENV}"

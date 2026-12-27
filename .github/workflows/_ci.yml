@@ -1,0 +1,123 @@
+# =============================================================================
+# CI (reusable)
+# Frontend lint/build and backend build/migration check/tests. Called by
+# pr-validation.yml and release.yml so both run exactly the same checks.
+# =============================================================================
+name: CI
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Frontend: src/Web.App
+  # ---------------------------------------------------------------------------
+  frontend:
+    name: Frontend (lint & build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: src/Web.App
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/Web.App/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type-check and build
+        run: npm run build
+
+  # ---------------------------------------------------------------------------
+  # Backend: src/Web.Api + tests/Web.Api.IntegrationTests (VerticalSlice.slnx)
+  # ---------------------------------------------------------------------------
+  backend:
+    name: Backend (build & test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+      NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
+      SOLUTION: VerticalSlice.slnx
+      CONFIGURATION: Release
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.slnx', '**/Directory.*.props', '**/global.json', '**/nuget.config', 'dotnet-tools.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Restore
+        run: dotnet restore "$SOLUTION"
+
+      - name: Build
+        run: dotnet build "$SOLUTION" --configuration "$CONFIGURATION" --no-restore
+
+      # Tool versions are pinned in dotnet-tools.json at the repo root.
+      - name: Restore .NET tools
+        run: dotnet tool restore
+
+      # Fails if the EF Core model changed without a matching migration.
+      # Inspects the compiled model only; no database connection is made.
+      - name: Check for missing EF Core migrations
+        run: >
+          dotnet ef migrations has-pending-model-changes
+          --project src/Web.Api
+          --configuration "$CONFIGURATION"
+          --no-build
+
+      # Integration tests start PostgreSQL via Testcontainers, using the
+      # Docker engine preinstalled on ubuntu-latest runners.
+      - name: Test
+        run: >
+          dotnet test "$SOLUTION"
+          --configuration "$CONFIGURATION"
+          --no-build
+          --logger "trx;LogFilePrefix=test-results"
+          --results-directory TestResults
+          --collect "XPlat Code Coverage"
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-test-results
+          path: TestResults
+          retention-days: 7
+          if-no-files-found: warn
