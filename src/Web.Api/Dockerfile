@@ -24,7 +24,7 @@ RUN dotnet ef migrations bundle \
       --force
 
 # ---------- Shared runtime base ----------
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime-base
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime-base
 ARG APP_VERSION=dev
 ARG GIT_COMMIT=unknown
 LABEL org.opencontainers.image.source="https://github.com/shitalsalve1/my-first-web" \
