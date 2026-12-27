@@ -1,0 +1,28 @@
+
+# =============================================================================
+# Develop CI
+# Triggered after code is merged into develop.
+# Reuses the common frontend and backend CI workflow.
+# No Docker image push or deployment.
+# =============================================================================
+
+name: Develop CI
+
+on:
+  push:
+    branches:
+      - develop
+
+permissions:
+  contents: read
+
+concurrency:
+  group: develop-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Frontend and Backend CI
+    uses: ./.github/workflows/_ci.yml
+    permissions:
+      contents: read
