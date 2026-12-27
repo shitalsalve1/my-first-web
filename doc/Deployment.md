@@ -7,7 +7,7 @@ It is updated with each stage of the release pipeline work.
 |---|---|---|
 | 1 | Docker images, Compose, migrations, health checks | Implemented |
 | 2 | Release workflow: build once, publish to GHCR, promote by digest, verify, roll back | Implemented |
-| 3 | GitHub Environments (dev, qa, uat, demo, prod), approvals, secrets | Planned |
+| 3 | GitHub Environments (dev, qa, uat, demo, prod), approvals, secrets | Implemented |
 
 ## 1. Images
 
@@ -171,8 +171,8 @@ merge to main
 
 1. **Guard** (no access to secrets). Fails closed unless:
    - the GitHub Environment exists (it is never auto-created unprotected);
-   - qa, uat, demo and prod have at least one **required reviewer**;
-   - prod does **not** allow administrators to bypass approval;
+   - qa, uat, demo and prod have at least one **required reviewer** and do
+     **not** allow administrators to bypass approval;
    - the release was successfully deployed to the previous environment
      (dev → qa → uat → demo → prod); no environment can be skipped;
    - all three image digests have valid provenance.
@@ -277,7 +277,92 @@ The Dokploy API documentation does not specify response formats or deployment
 status values, so the pipeline deliberately judges success only by its own
 checks against the public URL.
 
-## 9. Local verification
+## 9. GitHub Environments setup
+
+`deploy/setup-environments.sh` configures the five environments. It is
+idempotent and needs `gh` logged in as a repository admin.
+
+### Protection rules (`protect`)
+
+| Environment | Manual approval | Admin bypass | Deploys allowed from |
+|---|---|---|---|
+| `dev` | no (deploys automatically) | — | `main` only |
+| `qa` | **required** (reviewers) | **disabled** | `main` only |
+| `uat` | **required** | **disabled** | `main` only |
+| `demo` | **required** | **disabled** | `main` only |
+| `prod` | **required** (optional wait timer) | **disabled** | `main` only |
+
+- Reviewers default to the logged-in user; set `REVIEWERS="alice bob"` to
+  use others. Self-review is allowed so a single maintainer can approve;
+  enable *Prevent self-review* in the environment settings once a second
+  reviewer exists.
+- `PROD_WAIT_MINUTES=10` adds a delay between approval and the prod deploy.
+- The deploy guard re-checks these rules on every deployment and refuses to
+  deploy to qa/uat/demo/prod if approval is not required or can be bypassed.
+
+```bash
+deploy/setup-environments.sh protect
+```
+
+### Variables (`vars`)
+
+Non-secret values live in a local file per environment that is **never
+committed** (`deploy/env/*.vars` is git-ignored):
+
+```bash
+cp deploy/env/example.vars deploy/env/qa.vars    # edit the values
+deploy/setup-environments.sh vars qa deploy/env/qa.vars
+```
+
+The command rejects unknown names, empty or `TODO` values, and secret names.
+
+### Secrets
+
+Secrets are set directly in GitHub and are never written to a file, a
+command line or a log:
+
+```bash
+# Database password and JWT signing key: random 256-bit values, never displayed.
+# Existing secrets are never overwritten.
+deploy/setup-environments.sh generate-secrets qa
+
+# Dokploy API key: run in your own terminal; gh prompts without echoing.
+gh secret set DOKPLOY_API_KEY --env qa
+```
+
+> **Existing databases:** PostgreSQL sets its password only when its data
+> volume is first created. If an environment already has a database, set
+> `POSTGRES_PASSWORD` to its current password with `gh secret set` instead of
+> generating a new one.
+
+### Check
+
+```bash
+deploy/setup-environments.sh check        # all environments
+deploy/setup-environments.sh check prod
+```
+
+Reports allowed branches, reviewers, admin bypass, and the **names** of
+missing variables and secrets. Exits non-zero if anything is incomplete.
+
+## 10. First release checklist
+
+1. For each environment: Dokploy Raw compose service (section 8), then
+   `vars`, `generate-secrets`, `gh secret set DOKPLOY_API_KEY`, then `check`
+   passes.
+2. Point each `APP_DOMAIN` at the server (DNS) so Traefik can issue a
+   certificate.
+3. Open a PR from `develop` to `main` and merge it after PR Validation passes.
+   `release.yml` starts automatically.
+4. The first build creates the `daymark-api`, `daymark-migrator` and
+   `daymark-ui` packages in GHCR as **private**. If the DEV deploy fails to
+   pull them, make the packages public (package settings → *Change
+   visibility*), or configure GHCR credentials in Dokploy, then
+   **Re-run failed jobs** on the release run.
+5. Approve QA, UAT, DEMO and PROD in the run's *Review deployments* dialog as
+   each environment is verified.
+
+## 11. Local verification
 
 ```bash
 docker compose up --build --wait

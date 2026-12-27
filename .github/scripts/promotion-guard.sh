@@ -4,7 +4,7 @@
 #   - the target GitHub Environment exists (so it is never auto-created
 #     without protection),
 #   - every environment after dev requires manual approval by a reviewer,
-#   - prod does not allow administrators to bypass that approval,
+#   - none of them allow administrators to bypass that approval,
 #   - the release exists and, for every environment after dev, was
 #     successfully deployed to the previous environment in the chain.
 # Also outputs the last release successfully deployed to the target
@@ -35,10 +35,11 @@ if [[ "$TARGET_ENV" != dev ]]; then
     exit 1
   fi
   echo "OK  $TARGET_ENV requires approval ($reviewers reviewer(s))"
-fi
-if [[ "$TARGET_ENV" == prod && "$(jq -r '.can_admins_bypass' <<<"$env_json")" != false ]]; then
-  echo "::error::Environment 'prod' allows administrators to bypass approval. Disable 'Allow administrators to bypass configured protection rules'."
-  exit 1
+  if [[ "$(jq -r '.can_admins_bypass' <<<"$env_json")" != false ]]; then
+    echo "::error::Environment '$TARGET_ENV' allows administrators to bypass approval. Disable 'Allow administrators to bypass configured protection rules'."
+    exit 1
+  fi
+  echo "OK  $TARGET_ENV does not allow administrators to bypass approval"
 fi
 
 # 2. Release and promotion order
