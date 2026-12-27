@@ -40,7 +40,8 @@ if (app.Environment.IsDevelopment())
 app.UseCors("AllowFrontend");
 
 // 4. Use Authentication and Authorization Middleware (for future JWT implementation)
-app.UseAuthentication();
+// Authentication will be configured when JWT is implemented.
+// Do not enable authentication middleware yet.
 
 // 5. A simple health check endpoint for Docker/Dokploy
 app.MapGet("/health", () => Results.Ok("healthy"));
