@@ -175,11 +175,34 @@ jobs:
           gh release download "$RELEASE_VERSION" --repo "$REPO" \
             --pattern release-manifest.json --pattern docker-compose.yml --dir rollback
           m=rollback/release-manifest.json
+          digest_re='^ghcr\.io/[a-z0-9._-]+/daymark-(api|ui|migrator)@sha256:[a-f0-9]{64}$'
+
+          for key in api ui migrator; do
+            ref="$(jq -r ".images.${key}" "$m")"
+            [[ "$ref" =~ $digest_re ]] || {
+              echo "::error::Invalid rollback ${key} image reference"
+              exit 1
+            }
+          done
+
+          commit="$(jq -r .commit "$m")"
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]] || {
+            echo "::error::Invalid rollback commit"
+            exit 1
+          }
+
+          for key in api ui migrator; do
+            image="$(jq -r ".images.${key}" "$m")"
+            gh attestation verify "oci://${image}" \
+              --repo "$REPO" \
+              --signer-workflow "${REPO}/.github/workflows/release.yml" \
+              > /dev/null
+          done
           API_IMAGE="$(jq -r .images.api "$m")" \
           UI_IMAGE="$(jq -r .images.ui "$m")" \
           MIGRATOR_IMAGE="$(jq -r .images.migrator "$m")" \
             .github/scripts/dokploy-deploy.sh rollback/docker-compose.yml
-          EXPECTED_COMMIT="$(jq -r .commit "$m")" .github/scripts/verify-deployment.sh
+          EXPECTED_COMMIT="$commit" .github/scripts/verify-deployment.sh
           echo "::warning::Rolled back ${DEPLOY_ENV} to ${RELEASE_VERSION}."
 
       - name: Summary

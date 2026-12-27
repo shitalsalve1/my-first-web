@@ -41,8 +41,11 @@ if (( ${#missing[@]} )); then
   echo "::error::Missing required configuration (GitHub Environment secrets/variables): ${missing[*]}"
   exit 1
 fi
-
-digest_re='^[a-z0-9.:/_-]+@sha256:[a-f0-9]{64}$'
+if [[ ! "$DOKPLOY_URL" =~ ^https://[^/]+$ ]]; then
+  echo "::error::DOKPLOY_URL must be an HTTPS origin without a trailing path"
+  exit 1
+fi
+digest_re='^ghcr\.io/[a-z0-9._-]+/daymark-(api|ui|migrator)@sha256:[a-f0-9]{64}$'
 for name in API_IMAGE UI_IMAGE MIGRATOR_IMAGE; do
   [[ "${!name}" =~ $digest_re ]] || { echo "::error::$name must be an image@sha256 digest reference"; exit 1; }
 done

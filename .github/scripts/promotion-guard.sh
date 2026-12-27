@@ -43,7 +43,7 @@ if [[ "$TARGET_ENV" != dev ]]; then
 fi
 
 # 2. Release and promotion order
-releases="$(gh api "repos/$REPO/releases?per_page=100")"
+releases="$(gh api --paginate "repos/$REPO/releases?per_page=100" --slurp | jq 'add')"
 release="$(jq --arg v "$VERSION" '.[] | select(.tag_name == $v and .draft == false)' <<<"$releases")"
 [[ -n "$release" ]] || { echo "::error::Release $VERSION not found"; exit 1; }
 
