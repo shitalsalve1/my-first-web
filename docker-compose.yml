@@ -1,4 +1,9 @@
+# Local development stack. Builds images from source.
+# Start order: postgres (healthy) -> migrator (exits 0) -> web-api (healthy) -> web-ui
 name: daymark-local
+
+x-db-connection: &db-connection
+  ConnectionStrings__Database: Host=postgres;Port=5432;Database=daymark;Username=postgres;Password=localdevpassword
 
 services:
   web-ui:
@@ -10,7 +15,7 @@ services:
     environment:
       API_UPSTREAM: http://web-api:8080
     ports:
-      - "4173:80"
+      - "4173:8080"
     depends_on:
       web-api:
         condition: service_healthy
@@ -19,20 +24,31 @@ services:
     build:
       context: .
       dockerfile: src/Web.Api/Dockerfile
+      target: final
     image: daymark-api:local
     restart: unless-stopped
     environment:
+      <<: *db-connection
       ASPNETCORE_ENVIRONMENT: Development
-      ASPNETCORE_HTTP_PORTS: 8080
-      ConnectionStrings__Database: Host=postgres;Port=5432;Database=daymark;Username=postgres;Password=localdevpassword
     ports:
       - "5000:8080"
-    healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/health"]
-      interval: 10s
-      timeout: 5s
-      retries: 6
-      start_period: 10s
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
+  # Applies EF Core migrations once, then exits. The API does not start
+  # unless this container exits successfully.
+  migrator:
+    build:
+      context: .
+      dockerfile: src/Web.Api/Dockerfile
+      target: migrator
+    image: daymark-migrator:local
+    restart: "no"
+    environment:
+      <<: *db-connection
     depends_on:
       postgres:
         condition: service_healthy

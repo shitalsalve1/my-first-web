@@ -29,6 +29,10 @@ builder.Services.AddCors(options =>
 // Add Authorization/Authentication services here later
 builder.Services.AddAuthorization();
 
+// Health checks: readiness verifies the database connection
+builder.Services.AddHealthChecks()
+    .AddDbContextCheck<AppDbContext>(tags: [HealthEndpoints.ReadyTag]);
+
 var app = builder.Build();
 // Enable Swagger UI in development
 if (app.Environment.IsDevelopment())
@@ -43,20 +47,16 @@ app.UseCors("AllowFrontend");
 // Authentication will be configured when JWT is implemented.
 // Do not enable authentication middleware yet.
 
-// 5. A simple health check endpoint for Docker/Dokploy
-app.MapGet("/health", () => Results.Ok("healthy"));
+// 5. Health and version endpoints for Docker healthchecks and deployment verification
+app.MapHealthEndpoints();
 
 // 6. Map the Dashboard endpoints we created earlier
 DashboardEndpoints.MapDashboardEndpoints(app);
 AuthEndpoints.MapAuthEndpoints(app);
 
-// 7. Apply Database Migrations Automatically on Startup (Great for Dokploy deployments)
-using (var scope = app.Services.CreateScope())
-{
-    var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    // This ensures the database is created and up to date when the container starts
-    dbContext.Database.Migrate();
-}
+// 7. Database migrations are NOT applied here. They run in the separate
+// "migrator" container (EF Core migration bundle) before the API starts.
+// See doc/Deployment.md. For `dotnet run`, apply them with: dotnet ef database update
 
 app.Run();
 

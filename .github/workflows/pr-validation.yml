@@ -1,8 +1,8 @@
 # =============================================================================
 # PR Validation
-# Validates frontend (React + Vite) and backend (.NET 10 API + integration
-# tests) on every pull request to develop/main. Builds and tests only:
-# nothing is deployed and no repository secrets are used.
+# Validates frontend, backend and Docker images on every pull request to
+# develop/main. Builds and tests only: nothing is pushed or deployed and no
+# secrets are used. Required status check: "PR Validation".
 # =============================================================================
 name: PR Validation
 
@@ -27,111 +27,56 @@ defaults:
     shell: bash
 
 jobs:
+  # Frontend and backend checks, shared with the release workflow.
+  ci:
+    name: CI
+    uses: ./.github/workflows/_ci.yml
+
   # ---------------------------------------------------------------------------
-  # Frontend: src/Web.App
+  # Docker: build every image to validate the Dockerfiles. Nothing is pushed.
   # ---------------------------------------------------------------------------
-  frontend:
-    name: Frontend (lint & build)
+  docker:
+    name: Docker (build ${{ matrix.image }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: src/Web.App
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            context: .
+            file: src/Web.Api/Dockerfile
+            target: final
+          - image: migrator
+            context: .
+            file: src/Web.Api/Dockerfile
+            target: migrator
+          - image: ui
+            context: src/Web.App
+            file: src/Web.App/Dockerfile
+            target: runtime
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v5
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: src/Web.App/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Type-check and build
-        run: npm run build
-
-  # ---------------------------------------------------------------------------
-  # Backend: src/Web.Api + tests/Web.Api.IntegrationTests (VerticalSlice.slnx)
-  # ---------------------------------------------------------------------------
-  backend:
-    name: Backend (build & test)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      DOTNET_NOLOGO: true
-      DOTNET_CLI_TELEMETRY_OPTOUT: true
-      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
-      NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
-      SOLUTION: VerticalSlice.slnx
-      CONFIGURATION: Release
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Set up .NET 10
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 10.0.x
-
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.NUGET_PACKAGES }}
-          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.slnx', '**/Directory.*.props', '**/global.json', '**/nuget.config', 'dotnet-tools.json') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-
-
-      - name: Restore
-        run: dotnet restore "$SOLUTION"
-
-      - name: Build
-        run: dotnet build "$SOLUTION" --configuration "$CONFIGURATION" --no-restore
-
-      # Tool versions are pinned in dotnet-tools.json at the repo root.
-      - name: Restore .NET tools
-        run: dotnet tool restore
-
-      # Fails if the EF Core model changed without a matching migration.
-      # Inspects the compiled model only; no database connection is made.
-      - name: Check for missing EF Core migrations
-        run: >
-          dotnet ef migrations has-pending-model-changes
-          --project src/Web.Api
-          --configuration "$CONFIGURATION"
-          --no-build
-
-      # Integration tests start PostgreSQL via Testcontainers, using the
-      # Docker engine preinstalled on ubuntu-latest runners.
-      - name: Test
-        run: >
-          dotnet test "$SOLUTION"
-          --configuration "$CONFIGURATION"
-          --no-build
-          --logger "trx;LogFilePrefix=test-results"
-          --results-directory TestResults
-          --collect "XPlat Code Coverage"
-
-      - name: Upload test results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: backend-test-results
-          path: TestResults
-          retention-days: 7
-          if-no-files-found: warn
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
+          push: false
+          build-args: |
+            APP_VERSION=pr-${{ github.event.pull_request.number }}
+            GIT_COMMIT=${{ github.event.pull_request.head.sha }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
   # ---------------------------------------------------------------------------
   # Single status check for branch protection rules.
@@ -140,17 +85,17 @@ jobs:
     name: PR Validation
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [frontend, backend]
+    needs: [ci, docker]
     if: ${{ always() }}
     steps:
       - name: Check job results
         env:
-          FRONTEND_RESULT: ${{ needs.frontend.result }}
-          BACKEND_RESULT: ${{ needs.backend.result }}
+          CI_RESULT: ${{ needs.ci.result }}
+          DOCKER_RESULT: ${{ needs.docker.result }}
         run: |
-          echo "frontend: $FRONTEND_RESULT"
-          echo "backend:  $BACKEND_RESULT"
-          if [[ "$FRONTEND_RESULT" != "success" || "$BACKEND_RESULT" != "success" ]]; then
+          echo "ci:     $CI_RESULT"
+          echo "docker: $DOCKER_RESULT"
+          if [[ "$CI_RESULT" != "success" || "$DOCKER_RESULT" != "success" ]]; then
             echo "::error::PR validation failed."
             exit 1
           fi

@@ -1,43 +1,86 @@
-name: daymark-prod
+# Deployment stack for Dokploy (one Dokploy compose project per environment:
+# dev, qa, uat, demo, prod). Nothing is built on the server: images are
+# pulled by immutable digest, built once by the release workflow.
+#
+# All values come from environment variables set by the deployment workflow
+# (sourced from GitHub Environment secrets/variables). `${VAR:?}` makes the
+# deployment fail immediately if a required value is missing.
+#
+# Start order: postgres (healthy) -> db-backup (exits 0) -> migrator (exits 0)
+#              -> web-api (healthy) -> web-ui
+name: daymark-${DEPLOY_ENV:?DEPLOY_ENV is required}
+
+x-db-connection: &db-connection
+  ConnectionStrings__Database: Host=postgres;Port=5432;Database=${POSTGRES_DB:?};Username=${POSTGRES_USER:?};Password=${POSTGRES_PASSWORD:?}
 
 services:
   web-ui:
-    build:
-      context: ./src/Web.App
-      dockerfile: Dockerfile
-    image: daymark-ui:prod
+    # e.g. ghcr.io/shitalsalve1/daymark-ui@sha256:...
+    image: ${UI_IMAGE:?UI_IMAGE (image@sha256 digest) is required}
     restart: unless-stopped
     environment:
       API_UPSTREAM: http://web-api:8080
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.daymark-ui.rule=Host(`${APP_DOMAIN}`)"
-      - "traefik.http.routers.daymark-ui.entrypoints=websecure"
-      - "traefik.http.routers.daymark-ui.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.daymark-ui-${DEPLOY_ENV}.rule=Host(`${APP_DOMAIN:?}`)"
+      - "traefik.http.routers.daymark-ui-${DEPLOY_ENV}.entrypoints=websecure"
+      - "traefik.http.routers.daymark-ui-${DEPLOY_ENV}.tls.certresolver=letsencrypt"
+      - "traefik.http.services.daymark-ui-${DEPLOY_ENV}.loadbalancer.server.port=8080"
     depends_on:
       web-api:
         condition: service_healthy
 
   web-api:
-    build:
-      context: .
-      dockerfile: src/Web.Api/Dockerfile
-    image: daymark-api:prod
+    image: ${API_IMAGE:?API_IMAGE (image@sha256 digest) is required}
     restart: unless-stopped
     environment:
-      ASPNETCORE_ENVIRONMENT: Production
-      ASPNETCORE_HTTP_PORTS: 8080
-      ConnectionStrings__Database: Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
-      Jwt__Secret: ${JWT_SECRET}
-      Jwt__Issuer: ${JWT_ISSUER}
-      Jwt__Audience: ${JWT_AUDIENCE}
-      Jwt__ExpirationInMinutes: ${JWT_EXPIRATION_MINUTES}
-    healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/health"]
-      interval: 10s
-      timeout: 5s
-      retries: 6
-      start_period: 10s
+      <<: *db-connection
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      Jwt__Secret: ${JWT_SECRET:?}
+      Jwt__Issuer: ${JWT_ISSUER:?}
+      Jwt__Audience: ${JWT_AUDIENCE:?}
+      Jwt__ExpirationInMinutes: ${JWT_EXPIRATION_MINUTES:-60}
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
+  # Applies EF Core migrations once per deployment, then exits.
+  # web-api is not started unless this exits with code 0.
+  migrator:
+    image: ${MIGRATOR_IMAGE:?MIGRATOR_IMAGE (image@sha256 digest) is required}
+    restart: "no"
+    environment:
+      <<: *db-connection
+    depends_on:
+      db-backup:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
+  # Takes a pg_dump before migrations run, on every deployment. Migrations do
+  # not run unless the backup succeeds. Keeps the newest BACKUP_KEEP dumps.
+  db-backup:
+    image: postgres:17-alpine
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:?}
+      PGUSER: ${POSTGRES_USER:?}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      RELEASE_VERSION: ${RELEASE_VERSION:?RELEASE_VERSION is required}
+      BACKUP_KEEP: ${BACKUP_KEEP:-10}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        file="/backups/$${PGDATABASE}-$$(date -u +%Y%m%dT%H%M%SZ)-before-$${RELEASE_VERSION}.dump"
+        pg_dump --format=custom --file="$$file.partial"
+        mv "$$file.partial" "$$file"
+        ls -1t /backups/*.dump | tail -n +"$$((BACKUP_KEEP + 1))" | xargs -r rm -f
+        echo "Backup written: $$file ($$(du -h "$$file" | cut -f1))"
+    volumes:
+      - postgres-backups:/backups
     depends_on:
       postgres:
         condition: service_healthy
@@ -46,9 +89,9 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -60,3 +103,4 @@ services:
 
 volumes:
   postgres-data:
+  postgres-backups:
