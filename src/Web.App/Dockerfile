@@ -12,7 +12,7 @@ COPY . .
 RUN npm run build
 
 # ---------- Serve with unprivileged Nginx (runs as uid 101, port 8080) ----------
-FROM nginxinc/nginx-unprivileged:1.29-alpine AS runtime
+FROM nginxinc/nginx-unprivileged:1.31-alpine AS runtime
 ARG APP_VERSION=dev
 ARG GIT_COMMIT=unknown
 LABEL org.opencontainers.image.source="https://github.com/shitalsalve1/my-first-web" \
