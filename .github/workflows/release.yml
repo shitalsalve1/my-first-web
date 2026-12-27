@@ -14,8 +14,9 @@ name: Release
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/workflows/release.yml'
   workflow_dispatch:
-
 # Every job declares the permissions it needs; nothing is granted by default.
 permissions: {}
 
@@ -238,6 +239,7 @@ jobs:
   # qa/uat/demo/prod pause for approval in the GitHub UI.
   # ---------------------------------------------------------------------------
   deploy-dev:
+    if: false
     name: DEV
     needs: [version, publish]
     uses: ./.github/workflows/_deploy.yml
@@ -246,10 +248,10 @@ jobs:
       version: ${{ needs.version.outputs.version }}
     secrets: inherit
     permissions:
-      contents: write      # record promotion on the release (record job only)
-      actions: read        # read environment protection rules (guard job)
-      attestations: read   # verify image provenance (guard job)
-      packages: read       # read image manifests from GHCR (guard job)
+      contents: write
+      actions: read
+      attestations: read
+      packages: read
 
   deploy-qa:
     name: QA
