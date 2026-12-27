@@ -1,0 +1,156 @@
+# =============================================================================
+# PR Validation
+# Validates frontend (React + Vite) and backend (.NET 10 API + integration
+# tests) on every pull request to develop/main. Builds and tests only:
+# nothing is deployed and no repository secrets are used.
+# =============================================================================
+name: PR Validation
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - main
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# Least privilege: the GITHUB_TOKEN can only read repository contents.
+permissions:
+  contents: read
+
+# Cancel an in-progress run when new commits are pushed to the same PR.
+concurrency:
+  group: pr-validation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Frontend: src/Web.App
+  # ---------------------------------------------------------------------------
+  frontend:
+    name: Frontend (lint & build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: src/Web.App
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/Web.App/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type-check and build
+        run: npm run build
+
+  # ---------------------------------------------------------------------------
+  # Backend: src/Web.Api + tests/Web.Api.IntegrationTests (VerticalSlice.slnx)
+  # ---------------------------------------------------------------------------
+  backend:
+    name: Backend (build & test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+      NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
+      SOLUTION: VerticalSlice.slnx
+      CONFIGURATION: Release
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.slnx', '**/Directory.*.props', '**/global.json', '**/nuget.config', 'dotnet-tools.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Restore
+        run: dotnet restore "$SOLUTION"
+
+      - name: Build
+        run: dotnet build "$SOLUTION" --configuration "$CONFIGURATION" --no-restore
+
+      # Tool versions are pinned in dotnet-tools.json at the repo root.
+      - name: Restore .NET tools
+        run: dotnet tool restore
+
+      # Fails if the EF Core model changed without a matching migration.
+      # Inspects the compiled model only; no database connection is made.
+      - name: Check for missing EF Core migrations
+        run: >
+          dotnet ef migrations has-pending-model-changes
+          --project src/Web.Api
+          --configuration "$CONFIGURATION"
+          --no-build
+
+      # Integration tests start PostgreSQL via Testcontainers, using the
+      # Docker engine preinstalled on ubuntu-latest runners.
+      - name: Test
+        run: >
+          dotnet test "$SOLUTION"
+          --configuration "$CONFIGURATION"
+          --no-build
+          --logger "trx;LogFilePrefix=test-results"
+          --results-directory TestResults
+          --collect "XPlat Code Coverage"
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-results
+          path: TestResults
+          retention-days: 7
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # Single status check for branch protection rules.
+  # ---------------------------------------------------------------------------
+  pr-validation:
+    name: PR Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [frontend, backend]
+    if: ${{ always() }}
+    steps:
+      - name: Check job results
+        env:
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+        run: |
+          echo "frontend: $FRONTEND_RESULT"
+          echo "backend:  $BACKEND_RESULT"
+          if [[ "$FRONTEND_RESULT" != "success" || "$BACKEND_RESULT" != "success" ]]; then
+            echo "::error::PR validation failed."
+            exit 1
+          fi
