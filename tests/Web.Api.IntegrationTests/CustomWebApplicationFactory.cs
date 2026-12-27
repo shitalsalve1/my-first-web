@@ -40,8 +40,16 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>, IAsyn
         });
     }
 
-    // Start the container before tests run
-    public Task InitializeAsync() => _dbContainer.StartAsync();
+    // Start the container and apply migrations before tests run
+    // (the API no longer migrates on startup; production uses the migrator container)
+    public async Task InitializeAsync()
+    {
+        await _dbContainer.StartAsync();
+
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.MigrateAsync();
+    }
 
     // Stop and destroy the container after tests finish
     public new Task DisposeAsync() => _dbContainer.DisposeAsync().AsTask();

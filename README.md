@@ -8,7 +8,8 @@ A minimal full-stack sample monorepo with a .NET 10 backend API, a React + Vite 
 - `src/Web.App/` - React + TypeScript frontend built with Vite and served with Nginx in Docker.
 - `tests/Web.Api.IntegrationTests/` - xUnit integration tests for the API using `Microsoft.AspNetCore.Mvc.Testing`, `Testcontainers.PostgreSql`, and `FluentAssertions`.
 - `docker-compose.yml` - Local development compose file for `web-ui`, `web-api`, and `postgres`.
-- `docker-compose.dokploy.yml` - Deployment compose file for Dokploy/Hostinger with Traefik, Nginx, .NET API, and PostgreSQL.
+- `docker-compose.dokploy.yml` - Deployment compose template for Dokploy/Hostinger (one project per environment). Runs prebuilt images by digest: Nginx UI, .NET API, migrator and PostgreSQL, behind Traefik.
+- `doc/Deployment.md` - Images, start order, migrations, health checks, configuration and rollback.
 - `VerticalSlice.slnx` - solution file containing the API and integration test projects.
 
 ## Deployment architecture
@@ -120,7 +121,7 @@ In this deployment:
 ## Requirements
 
 - .NET 10 SDK
-- Node.js (recommended Node 20+)
+- Node.js 22 LTS
 - npm
 - Docker and Docker Compose
 
@@ -132,11 +133,12 @@ From the repository root:
 docker compose up --build
 ```
 
-This will start:
+This will start, in order:
 
-- Frontend: `http://localhost:4173`
-- API: `http://localhost:5000`
-- PostgreSQL database inside Docker
+1. PostgreSQL database inside Docker
+2. `migrator` - applies EF Core migrations, then exits (`Exited (0)`)
+3. API: `http://localhost:5000` - starts only if the migrator succeeded
+4. Frontend: `http://localhost:4173`
 
 The API container uses the `ConnectionStrings__Database` environment variable from `docker-compose.yml`:
 
@@ -144,13 +146,14 @@ The API container uses the `ConnectionStrings__Database` environment variable fr
 Host=postgres;Port=5432;Database=daymark;Username=postgres;Password=localdevpassword
 ```
 
-The React app is configured to call the API at `http://web-api:8080` from inside Docker.
+The React app calls the API through `/api`, which Nginx proxies to `http://web-api:8080` inside Docker.
 
 ## Running the backend directly
 
 ```bash
+dotnet tool restore
+dotnet ef database update --project src/Web.Api   # the API does not migrate on startup
 cd src/Web.Api
-dotnet restore
 dotnet run
 ```
 
@@ -160,7 +163,10 @@ The API exposes Swagger when running in `Development` mode at:
 
 ### Backend endpoints
 
-- `GET /health` - basic health check
+- `GET /api/health/live` - liveness (process is up)
+- `GET /api/health/ready` - readiness (database reachable)
+- `GET /api/version` - version and commit of the running build
+- `GET /health` - same as liveness, kept for existing callers
 - `POST /api/auth/register` - register a new user and workspace
 - `POST /api/auth/login` - login with email and password
 - `GET /api/dashboard/{workspaceId}/metrics` - dashboard metrics endpoint
@@ -198,7 +204,8 @@ dotnet test tests/Web.Api.IntegrationTests/Web.Api.IntegrationTests.csproj
 
 ## Notes
 
-- The backend automatically applies EF Core migrations on startup via `dbContext.Database.Migrate()`.
+- EF Core migrations are applied by the `migrator` container (an EF Core migration bundle) before the API starts; the API itself does not migrate. See `doc/Deployment.md`.
+- All containers run as non-root users; the UI listens on port 8080 inside the container.
 - The frontend Docker image uses Nginx and a runtime template (`nginx.conf.template`) to proxy API requests.
 - The repository includes a lightweight developer guide in `doc/DeveloperGuid.md`.
 
