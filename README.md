@@ -10,6 +10,7 @@ A minimal full-stack sample monorepo with a .NET 10 backend API, a React + Vite 
 - `docker-compose.yml` - Local development compose file for `web-ui`, `web-api`, and `postgres`.
 - `docker-compose.dokploy.yml` - Deployment compose template for Dokploy/Hostinger (one project per environment). Runs prebuilt images by digest: Nginx UI, .NET API, migrator and PostgreSQL, behind Traefik.
 - `doc/Deployment.md` - Images, start order, migrations, health checks, configuration, release pipeline, approvals and rollback.
+- `deploy/setup-environments.sh` - Creates and checks the protected GitHub Environments, their variables and secrets (see `doc/Deployment.md`, section 9).
 - `.github/workflows/` - `pr-validation.yml` (PR checks), `release.yml` (build once and promote dev → qa → uat → demo → prod with manual approvals), `promote-rollback.yml` (manual promotion or rollback).
 - `VerticalSlice.slnx` - solution file containing the API and integration test projects.
 
