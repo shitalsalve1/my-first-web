@@ -1,0 +1,32 @@
+# Build context for src/Web.Api/Dockerfile (context = repository root).
+# Keep secrets, VCS data and build output out of images and build caches.
+
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+**/*.pfx
+**/*.key
+**/secrets*.json
+
+# VCS, CI and editor files
+.git
+.github
+.vs
+.vscode
+.idea
+**/*.user
+
+# Build output and dependencies
+**/bin
+**/obj
+**/TestResults
+**/node_modules
+**/dist
+
+# Not needed to build the API or the migrator
+src/Web.App
+tests
+doc
+*.md
+docker-compose*.yml

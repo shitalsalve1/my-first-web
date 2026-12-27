@@ -100,4 +100,5 @@ dotnet add package FluentAssertions
 
 - The API uses Entity Framework Core with PostgreSQL.
 - The frontend is built with Vite and React.
-- Integration tests can run the API in-memory and may use Docker for PostgreSQL via Testcontainers.
+- Integration tests can run the API in-memory and use Docker for PostgreSQL via Testcontainers. The test factory applies migrations itself, because the API no longer migrates on startup.
+- Deployment, migrations, health checks and rollback are described in `doc/Deployment.md`.

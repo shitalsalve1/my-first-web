@@ -134,23 +134,71 @@ jobs:
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
+  # Docker: build every image to validate the Dockerfiles. Nothing is pushed.
+  # ---------------------------------------------------------------------------
+  docker:
+    name: Docker (build ${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            context: .
+            file: src/Web.Api/Dockerfile
+            target: final
+          - image: migrator
+            context: .
+            file: src/Web.Api/Dockerfile
+            target: migrator
+          - image: ui
+            context: src/Web.App
+            file: src/Web.App/Dockerfile
+            target: runtime
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
+          push: false
+          build-args: |
+            APP_VERSION=pr-${{ github.event.pull_request.number }}
+            GIT_COMMIT=${{ github.event.pull_request.head.sha }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  # ---------------------------------------------------------------------------
   # Single status check for branch protection rules.
   # ---------------------------------------------------------------------------
   pr-validation:
     name: PR Validation
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [frontend, backend]
+    needs: [frontend, backend, docker]
     if: ${{ always() }}
     steps:
       - name: Check job results
         env:
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           BACKEND_RESULT: ${{ needs.backend.result }}
+          DOCKER_RESULT: ${{ needs.docker.result }}
         run: |
           echo "frontend: $FRONTEND_RESULT"
           echo "backend:  $BACKEND_RESULT"
-          if [[ "$FRONTEND_RESULT" != "success" || "$BACKEND_RESULT" != "success" ]]; then
+          echo "docker:   $DOCKER_RESULT"
+          if [[ "$FRONTEND_RESULT" != "success" || "$BACKEND_RESULT" != "success" || "$DOCKER_RESULT" != "success" ]]; then
             echo "::error::PR validation failed."
             exit 1
           fi
